@@ -3,6 +3,7 @@ use manta_backend_dispatcher::types::pcs::transitions::types::{
   Task as FrontEndTask, TaskCounts as FrontEndTaskCounts,
   Transition as FrontEndTransition,
   TransitionResponse as FrontEndTransitionResponse,
+  TransitionStartOutput as FrontEndTransitionStartOutput,
 };
 
 use std::str::FromStr;
@@ -147,19 +148,25 @@ impl From<Transition> for FrontEndTransition {
 }
 
 /// Roll-up of per-task states reported by PCS for a transition.
-#[derive(Debug, Serialize, Deserialize)]
+///
+/// PCS uses kebab-case on the wire (`in-progress`, `un-supported`) and
+/// may omit any counter; omitted counters deserialize as `0`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TaskCounts {
   /// Total number of tasks in the transition.
   pub total: usize,
   /// Tasks in the `new` state (accepted, not yet started).
   pub new: usize,
   /// Tasks currently in progress.
+  #[serde(rename = "in-progress")]
   pub in_progress: usize,
   /// Tasks that failed.
   pub failed: usize,
   /// Tasks that completed successfully.
   pub succeeded: usize,
   /// Tasks whose operation is not supported by the target hardware.
+  #[serde(rename = "un-supported")]
   pub un_supported: usize,
 }
 
@@ -195,10 +202,10 @@ pub struct Task {
   /// Component xname this task targets.
   pub xname: String,
   /// Current task status string as reported by PCS.
-  #[serde(rename = "taskStatus")]
+  #[serde(rename = "taskStatus", default)]
   pub task_status: String,
   /// Human-readable description of the task status.
-  #[serde(rename = "taskStatusDescription")]
+  #[serde(rename = "taskStatusDescription", default)]
   pub task_status_description: String,
   /// Error message if the task failed.
   pub error: Option<String>,
@@ -248,7 +255,9 @@ pub struct TransitionResponse {
   /// Roll-up counts of tasks by state.
   #[serde(rename = "taskCounts")]
   pub task_counts: TaskCounts,
-  /// Per-component task entries.
+  /// Per-component task entries. Absent once PCS compresses the
+  /// transition record, and always absent from `GET /transitions`.
+  #[serde(default)]
   pub tasks: Vec<Task>,
 }
 
@@ -298,5 +307,35 @@ impl From<Vec<FrontEndTransitionResponse>> for TransitionResponseList {
 impl From<TransitionResponseList> for Vec<FrontEndTransitionResponse> {
   fn from(val: TransitionResponseList) -> Self {
     val.transitions.into_iter().map(|v| v.into()).collect()
+  }
+}
+
+/// Response body of `POST /transitions`: the id of the transition PCS
+/// just queued, plus the operation it will perform. Poll
+/// [`crate::Ochami::pcs_transition_get`] with the id to track progress.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TransitionStartOutput {
+  /// Unique identifier assigned by PCS to this transition.
+  #[serde(rename = "transitionID")]
+  pub transition_id: String,
+  /// Operation this transition will perform.
+  pub operation: Operation,
+}
+
+impl From<FrontEndTransitionStartOutput> for TransitionStartOutput {
+  fn from(value: FrontEndTransitionStartOutput) -> Self {
+    TransitionStartOutput {
+      transition_id: value.transition_id,
+      operation: value.operation.into(),
+    }
+  }
+}
+
+impl From<TransitionStartOutput> for FrontEndTransitionStartOutput {
+  fn from(val: TransitionStartOutput) -> Self {
+    FrontEndTransitionStartOutput {
+      transition_id: val.transition_id,
+      operation: val.operation.into(),
+    }
   }
 }

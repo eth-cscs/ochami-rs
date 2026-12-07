@@ -3,7 +3,13 @@ use manta_backend_dispatcher::{
     authentication::AuthenticationTrait,
     delete_configurations_and_data_related::DeleteConfigurationsAndDataRelatedTrait,
   },
-  types::pcs::power_status::types::PowerStatusAll as FrontEndPowerStatusAll,
+  types::pcs::{
+    power_status::types::PowerStatusAll as FrontEndPowerStatusAll,
+    transitions::types::{
+      TransitionResponse as FrontEndTransitionResponse,
+      TransitionStartOutput as FrontEndTransitionStartOutput,
+    },
+  },
 };
 use std::{collections::HashMap, pin::Pin};
 
@@ -662,6 +668,36 @@ impl ComponentTrait for Ochami {
 }
 
 impl PCSTrait for Ochami {
+  // NOTE: `Ochami` has inherent methods named `pcs_transitions_post` and
+  // `pcs_transitions_get` too. Inherent methods win method resolution,
+  // so callers holding a concrete `Ochami` must use
+  // `PCSTrait::pcs_transitions_get(&ochami, ..)` to reach these.
+  async fn pcs_transitions_post(
+    &self,
+    auth_token: &str,
+    operation: &str,
+    nodes: &[String],
+  ) -> Result<FrontEndTransitionStartOutput, Error> {
+    // Resolves to the inherent wrapper method, not this trait method.
+    self
+      .pcs_transitions_post(auth_token, operation, nodes)
+      .await
+      .map(Into::into)
+      .map_err(Error::from)
+  }
+
+  async fn pcs_transitions_get(
+    &self,
+    auth_token: &str,
+    transition_id: &str,
+  ) -> Result<FrontEndTransitionResponse, Error> {
+    self
+      .pcs_transition_get(auth_token, transition_id)
+      .await
+      .map(Into::into)
+      .map_err(Error::from)
+  }
+
   async fn power_status(
     &self,
     auth_token: &str,

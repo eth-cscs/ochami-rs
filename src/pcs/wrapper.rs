@@ -6,7 +6,8 @@
 //!
 //! - `pcs_power_status_{get, post}` (raw reqwest — see note below)
 //! - `pcs_power_cap_get / _task_get / _snapshot_post / _patch`
-//! - `pcs_transitions_get / _post`, `pcs_transition_get / _delete`,
+//! - `pcs_transitions_get / _post`, `pcs_transition_get / _delete`
+//!   (generated client),
 //!   `pcs_transition_post_block`, `pcs_transition_wait_to_complete`
 //!
 //! Every method uses `crate::http::build_client` (45 min connect / 15
@@ -29,13 +30,23 @@
 //! actually accepts. Raw reqwest sends the correct on-wire shape
 //! directly.
 //!
-//! `power_cap` and `transitions` methods also use raw reqwest — the
-//! trait-boundary types (`PowerCapTaskInfo`, `TransitionResponse`, ...)
-//! are hand-rolled in `pcs/*/types.rs`; wrapping the generated client
-//! would require an extra layer of type-bridge From impls with no
-//! practical benefit. If typed request/response bodies from the
-//! generated spec become important later, migrate individual methods
-//! by swapping the raw block for `gen_client(...)` + progenitor call.
+//! `power_cap` methods also use raw reqwest. If typed request/response
+//! bodies from the generated spec become important, migrate them the
+//! same way `transitions` was: swap the raw block for
+//! `gen_client(...)` + the progenitor call, and bridge the generated
+//! response into the hand-rolled type.
+//!
+//! # Transitions use the generated client
+//!
+//! `transitions` methods call the progenitor client so request and
+//! response bodies follow the spec exactly: `POST /transitions` returns
+//! `transition_start_output` (id + operation, not a full transition),
+//! and `taskCounts` keys are kebab-case. Generated responses are
+//! converted into the hand-rolled `transitions::types` (which bridge to
+//! `manta_backend_dispatcher` types for [`PCSTrait`]) by the `TryFrom`
+//! impls at the bottom of this file.
+//!
+//! [`PCSTrait`]: manta_backend_dispatcher::interfaces::pcs::PCSTrait
 //!
 //! # gen_client
 //!
@@ -60,14 +71,12 @@ use crate::{
     power_cap::types::{PowerCapComponent, PowerCapTaskInfo},
     power_status::types::PowerStatusAll,
     transitions::types::{
-      Location, Operation, Transition, TransitionResponse,
-      TransitionResponseList,
+      Operation, Task, TaskCounts, TransitionResponse, TransitionStartOutput,
     },
   },
   Ochami,
 };
 
-#[allow(dead_code)]
 pub(crate) fn gen_client(
   client: &Ochami,
   token: &str,
@@ -92,11 +101,7 @@ pub(crate) fn gen_client(
   Ok(generated::Client::new_with_client(&baseurl, inner))
 }
 
-/// Service-scoped [`crate::wrapper_common::map_err`] wrapper. Currently
-/// unused (only the raw-reqwest `power_status_post` ships in this
-/// commit) but retained so follow-up wrapper methods for `power_cap`
-/// and `transitions` can drop straight in.
-#[allow(dead_code)]
+/// Service-scoped [`crate::wrapper_common::map_err`] wrapper.
 pub(crate) async fn map_err<E: Debug + serde::Serialize>(
   err: progenitor_client::Error<E>,
 ) -> Error {
@@ -274,69 +279,64 @@ impl Ochami {
   }
 
   // -----------------------------------------------------------------
-  // transitions
+  // transitions (progenitor-generated client)
   // -----------------------------------------------------------------
 
   /// GET /power-control/v1/transitions — list every transition
-  /// currently tracked by the server. Retries up to 3 times on 5xx.
+  /// currently tracked by the server. List entries never carry
+  /// per-task detail, so `tasks` is always empty; use
+  /// [`Ochami::pcs_transition_get`] for that. Retries up to 3 times on
+  /// 5xx.
   ///
   /// # Errors
   ///
-  /// Returns [`Error`] on transport failure or PCS 4xx/5xx.
+  /// Returns [`Error`] on transport failure, PCS 4xx/5xx, or a list
+  /// entry missing `transitionID` / `operation`.
   pub async fn pcs_transitions_get(
     &self,
     token: &str,
   ) -> Result<Vec<TransitionResponse>, Error> {
     retry_on_5xx(|| async {
-      let http = build_client(self.root_cert())?;
-      let url = format!("{}/power-control/v1/transitions", self.base_url());
-      let response = http
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(Error::NetError)?;
-      let list: TransitionResponseList =
-        pcs_json_or_ochami_error(response).await?;
-      Ok(list.transitions)
+      let all = match gen_client(self, token)?.transitions_get().await {
+        Ok(rv) => rv.into_inner(),
+        Err(e) => return Err(map_err(e).await),
+      };
+      all
+        .transitions
+        .into_iter()
+        .map(TransitionResponse::try_from)
+        .collect()
     })
     .await
   }
 
-  /// GET /power-control/v1/transitions/{id}. Retries up to 3 times on
-  /// 5xx.
+  /// GET /power-control/v1/transitions/{id} — full snapshot of one
+  /// transition, including per-component tasks. `transition_id` must be
+  /// a UUID (as returned by [`Ochami::pcs_transitions_post`]). Retries
+  /// up to 3 times on 5xx.
   ///
   /// # Errors
   ///
-  /// Returns [`Error`] on transport failure or PCS 4xx/5xx.
+  /// Returns [`Error::Message`] if `transition_id` is not a UUID, or
+  /// [`Error`] on transport failure / PCS 4xx/5xx.
   pub async fn pcs_transition_get(
     &self,
     token: &str,
     transition_id: &str,
   ) -> Result<TransitionResponse, Error> {
+    let id = parse_transition_id(transition_id)?;
     retry_on_5xx(|| async {
-      let http = build_client(self.root_cert())?;
-      let url = format!(
-        "{}/power-control/v1/transitions/{}",
-        self.base_url(),
-        transition_id
-      );
-      let response = http
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(Error::NetError)?;
-      pcs_json_or_ochami_error(response).await
+      match gen_client(self, token)?.transition_get(&id).await {
+        Ok(rv) => TransitionResponse::try_from(rv.into_inner()),
+        Err(e) => Err(map_err(e).await),
+      }
     })
     .await
   }
 
-  /// DELETE /power-control/v1/transitions/{id} — abort a running
-  /// transition. Returns the response body as raw JSON (server-side
-  /// shape is `TransitionsAbort` per the spec but the hand-written
-  /// client discarded it; kept flexible here as a `serde_json::Value`
-  /// pending a real caller need).
+  /// DELETE /power-control/v1/transitions/{id} — ask PCS to abort a
+  /// running transition. Returns the `transitions_abort` body
+  /// (`{"abortStatus": "..."}`) as raw JSON.
   ///
   /// # Errors
   ///
@@ -346,61 +346,58 @@ impl Ochami {
     token: &str,
     transition_id: &str,
   ) -> Result<serde_json::Value, Error> {
-    let http = build_client(self.root_cert())?;
-    let url = format!(
-      "{}/power-control/v1/transitions/{}",
-      self.base_url(),
-      transition_id
-    );
-    let response = http
-      .delete(&url)
-      .bearer_auth(token)
-      .send()
-      .await
-      .map_err(Error::NetError)?;
-    pcs_json_or_ochami_error(response).await
+    let id = parse_transition_id(transition_id)?;
+    let rv = match gen_client(self, token)?.transition_delete(&id).await {
+      Ok(rv) => rv,
+      Err(e) => return Err(map_err(e).await),
+    };
+    serde_json::to_value(rv.into_inner()).map_err(Error::SerdeError)
   }
 
-  /// POST /power-control/v1/transitions — start a new transition
-  /// (power on/off/soft-off/...). `operation` accepts the same
-  /// lowercase strings as [`Operation`]'s `FromStr` impl (`"on"`, `"off"`,
-  /// `"soft-off"`, `"soft-restart"`, `"hard-restart"`, `"init"`,
-  /// `"force-off"`).
+  /// POST /power-control/v1/transitions — queue a new transition and
+  /// return immediately with its id. `operation` is one of `"on"`,
+  /// `"off"`, `"soft-off"`, `"soft-restart"`, `"hard-restart"`,
+  /// `"init"`, `"force-off"` (case-insensitive). Each entry of
+  /// `xname_vec` must be a valid xname. Use
+  /// [`Ochami::pcs_transition_post_block`] to wait for completion.
   ///
   /// # Errors
   ///
-  /// Returns [`Error::Message`] if `operation` is not a valid
-  /// `Operation` value, or [`Error`] on transport / PCS 4xx/5xx.
-  /// Does NOT retry on 5xx (POST).
+  /// Returns [`Error::Message`] if `operation` or an xname is invalid
+  /// (checked before anything is sent), or [`Error`] on transport /
+  /// PCS 4xx/5xx. Does NOT retry on 5xx (POST).
   pub async fn pcs_transitions_post(
     &self,
     token: &str,
     operation: &str,
     xname_vec: &[String],
-  ) -> Result<TransitionResponse, Error> {
+  ) -> Result<TransitionStartOutput, Error> {
     log::info!("Create PCS transition '{operation}' on {xname_vec:?}");
-    let location_vec: Vec<Location> = xname_vec
+    let operation = operation
+      .to_lowercase()
+      .parse::<generated::types::TransitionCreateOperation>()
+      .map_err(|_| Error::Message("Operation not valid".to_string()))?;
+    let location = xname_vec
       .iter()
-      .map(|xname| Location {
-        xname: xname.clone(),
-        deputy_key: None,
+      .map(|xname| {
+        xname
+          .parse::<generated::types::Xname>()
+          .map(|xname| generated::types::ReservedLocation {
+            xname,
+            deputy_key: None,
+          })
+          .map_err(|_| Error::Message(format!("invalid xname '{xname}'")))
       })
-      .collect();
-    let request_payload = Transition {
-      operation: operation.parse()?,
+      .collect::<Result<Vec<_>, Error>>()?;
+    let body = generated::types::TransitionCreate {
+      operation: Some(operation),
+      location,
       task_deadline_minutes: None,
-      location: location_vec,
     };
-    let http = build_client(self.root_cert())?;
-    let url = format!("{}/power-control/v1/transitions", self.base_url());
-    let response = http
-      .post(&url)
-      .bearer_auth(token)
-      .json(&request_payload)
-      .send()
-      .await
-      .map_err(Error::NetError)?;
-    pcs_json_or_ochami_error(response).await
+    match gen_client(self, token)?.transitions_post(&body).await {
+      Ok(rv) => TransitionStartOutput::try_from(rv.into_inner()),
+      Err(e) => Err(map_err(e).await),
+    }
   }
 
   /// Post a transition and block until it reports `transition_status
@@ -427,7 +424,8 @@ impl Ochami {
   }
 
   /// Poll `pcs_transition_get` until the transition reports
-  /// `transition_status == "completed"` or 300 attempts elapse.
+  /// `transition_status` `"completed"` or `"aborted"`, or 300 attempts
+  /// elapse.
   /// Sleeps 3 seconds between polls.
   ///
   /// # Errors
@@ -444,7 +442,10 @@ impl Ochami {
     let mut transition = self.pcs_transition_get(token, transition_id).await?;
     let max_attempt = 300;
     for attempt in 1..=max_attempt {
-      if transition.transition_status == "completed" {
+      if matches!(
+        transition.transition_status.as_str(),
+        "completed" | "aborted"
+      ) {
         break;
       }
       transition = self.pcs_transition_get(token, transition_id).await?;
@@ -551,5 +552,150 @@ impl From<generated::types::PowerStatus>
         .map(|ts| ts.to_rfc3339())
         .unwrap_or_default(),
     }
+  }
+}
+
+// -------------------------------------------------------------------
+// transitions: generated -> hand-rolled bridges
+// -------------------------------------------------------------------
+
+/// Parse a transition id for the generated client's `&Uuid` path
+/// parameter, surfacing a readable error instead of a 404.
+fn parse_transition_id(transition_id: &str) -> Result<uuid::Uuid, Error> {
+  transition_id.parse().map_err(|e| {
+    Error::Message(format!(
+      "invalid PCS transition id '{transition_id}' (expected a UUID): {e}"
+    ))
+  })
+}
+
+fn missing_field(field: &str) -> Error {
+  Error::Message(format!("PCS transition response missing '{field}'"))
+}
+
+impl From<generated::types::PowerOperation> for Operation {
+  fn from(value: generated::types::PowerOperation) -> Self {
+    use generated::types::PowerOperation as P;
+    match value {
+      P::On => Operation::On,
+      P::Off => Operation::Off,
+      P::SoftOff => Operation::SoftOff,
+      P::SoftRestart => Operation::SoftRestart,
+      P::HardRestart => Operation::HardRestart,
+      P::Init => Operation::Init,
+      P::ForceOff => Operation::ForceOff,
+    }
+  }
+}
+
+impl From<generated::types::TaskCounts> for TaskCounts {
+  fn from(value: generated::types::TaskCounts) -> Self {
+    // Negative counts are nonsensical; clamp them (and absent ones) to 0.
+    let n =
+      |v: Option<i64>| v.and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+    TaskCounts {
+      total: n(value.total),
+      new: n(value.new),
+      in_progress: n(value.in_progress),
+      failed: n(value.failed),
+      succeeded: n(value.succeeded),
+      un_supported: n(value.un_supported),
+    }
+  }
+}
+
+impl From<generated::types::TransitionTaskData> for Task {
+  fn from(value: generated::types::TransitionTaskData) -> Self {
+    Task {
+      xname: value.xname.map(String::from).unwrap_or_default(),
+      task_status: value.task_status.map(|s| s.to_string()).unwrap_or_default(),
+      task_status_description: value
+        .task_status_description
+        .unwrap_or_default(),
+      error: value.error,
+    }
+  }
+}
+
+impl TryFrom<generated::types::TransitionStartOutput>
+  for TransitionStartOutput
+{
+  type Error = Error;
+
+  fn try_from(
+    value: generated::types::TransitionStartOutput,
+  ) -> Result<Self, Error> {
+    Ok(TransitionStartOutput {
+      transition_id: value
+        .transition_id
+        .ok_or_else(|| missing_field("transitionID"))?
+        .to_string(),
+      operation: value
+        .operation
+        .ok_or_else(|| missing_field("operation"))?
+        .into(),
+    })
+  }
+}
+
+/// Shared body of the `TransitionsGetId` / `TransitionsGet` bridges —
+/// the two generated types are field-identical apart from `tasks`.
+fn transition_response(
+  transition_id: Option<uuid::Uuid>,
+  create_time: Option<String>,
+  automatic_expiration_time: Option<chrono::DateTime<chrono::Utc>>,
+  transition_status: Option<generated::types::TransitionStatus>,
+  operation: Option<generated::types::PowerOperation>,
+  task_counts: Option<generated::types::TaskCounts>,
+  tasks: Vec<generated::types::TransitionTaskData>,
+) -> Result<TransitionResponse, Error> {
+  Ok(TransitionResponse {
+    transition_id: transition_id
+      .ok_or_else(|| missing_field("transitionID"))?
+      .to_string(),
+    create_time: create_time.unwrap_or_default(),
+    automatic_expiration_time: automatic_expiration_time
+      .map(|ts| ts.to_rfc3339())
+      .unwrap_or_default(),
+    transition_status: transition_status
+      .map(|s| s.to_string())
+      .unwrap_or_default(),
+    operation: operation.ok_or_else(|| missing_field("operation"))?.into(),
+    task_counts: task_counts.map(Into::into).unwrap_or_default(),
+    tasks: tasks.into_iter().map(Into::into).collect(),
+  })
+}
+
+impl TryFrom<generated::types::TransitionsGetId> for TransitionResponse {
+  type Error = Error;
+
+  fn try_from(
+    value: generated::types::TransitionsGetId,
+  ) -> Result<Self, Error> {
+    transition_response(
+      value.transition_id,
+      value.create_time,
+      value.automatic_expiration_time,
+      value.transition_status,
+      value.operation,
+      value.task_counts,
+      value.tasks,
+    )
+  }
+}
+
+impl TryFrom<generated::types::TransitionsGet> for TransitionResponse {
+  type Error = Error;
+
+  fn try_from(value: generated::types::TransitionsGet) -> Result<Self, Error> {
+    transition_response(
+      value.transition_id,
+      value.create_time,
+      value.automatic_expiration_time,
+      value.transition_status,
+      value.operation,
+      value.task_counts,
+      Vec::new(),
+    )
   }
 }
