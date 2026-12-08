@@ -50,7 +50,7 @@
 //!
 //! # gen_client
 //!
-//! Baseurl is `{ochami base_url}/power-control/v1`.
+//! Baseurl is `{ochami base_url}/pcs/v1`.
 //!
 //! # Silent bug fixes vs pre-migration
 //!
@@ -97,7 +97,7 @@ pub(crate) fn gen_client(
     .build()
     .map_err(Error::NetError)?;
 
-  let baseurl = format!("{}/power-control/v1", client.base_url());
+  let baseurl = format!("{}/pcs/v1", client.base_url());
   Ok(generated::Client::new_with_client(&baseurl, inner))
 }
 
@@ -111,7 +111,7 @@ pub(crate) async fn map_err<E: Debug + serde::Serialize>(
 impl Ochami {
   /// Retrieve power state for a set of xnames.
   ///
-  /// Sends `POST /power-control/v1/power-status` with a JSON body of
+  /// Sends `POST /pcs/v1/power-status` with a JSON body of
   /// `{"xname": [...], "powerStateFilter": "...", "managementStateFilter": "..."}`.
   ///
   /// The pre-migration hand-written client used
@@ -134,7 +134,7 @@ impl Ochami {
     management_state_filter_opt: Option<&str>,
   ) -> Result<PowerStatusAll, Error> {
     let http = build_client(self.root_cert())?;
-    let url = format!("{}/power-control/v1/power-status", self.base_url());
+    let url = format!("{}/pcs/v1/power-status", self.base_url());
     let body = serde_json::json!({
       "xname": xname_vec_opt
         .map(|xs| xs.iter().map(|x| x.to_string()).collect::<Vec<String>>())
@@ -173,7 +173,7 @@ impl Ochami {
   // power_cap
   // -----------------------------------------------------------------
 
-  /// GET /power-control/v1/power-cap — list every power-cap task.
+  /// GET /pcs/v1/power-cap — list every power-cap task.
   /// Retries up to 3 times on 5xx.
   ///
   /// # Errors
@@ -185,7 +185,7 @@ impl Ochami {
   ) -> Result<PowerCapTaskInfo, Error> {
     retry_on_5xx(|| async {
       let http = build_client(self.root_cert())?;
-      let url = format!("{}/power-control/v1/power-cap", self.base_url());
+      let url = format!("{}/pcs/v1/power-cap", self.base_url());
       let response = http
         .get(&url)
         .bearer_auth(token)
@@ -197,7 +197,7 @@ impl Ochami {
     .await
   }
 
-  /// GET /power-control/v1/power-cap/{task_id}.
+  /// GET /pcs/v1/power-cap/{task_id}.
   /// Retries up to 3 times on 5xx.
   ///
   /// # Errors
@@ -211,7 +211,7 @@ impl Ochami {
     retry_on_5xx(|| async {
       let http = build_client(self.root_cert())?;
       let url =
-        format!("{}/power-control/v1/power-cap/{}", self.base_url(), task_id);
+        format!("{}/pcs/v1/power-cap/{}", self.base_url(), task_id);
       let response = http
         .get(&url)
         .bearer_auth(token)
@@ -223,7 +223,7 @@ impl Ochami {
     .await
   }
 
-  /// POST /power-control/v1/power-cap/snapshot — start a snapshot
+  /// POST /pcs/v1/power-cap/snapshot — start a snapshot
   /// task for `xname_vec`. **Silent bug fix vs pre-migration**: the
   /// hand-written `post_snapshot` used `.put()`; the spec declares
   /// POST for this endpoint. Callers who depended on the server
@@ -240,7 +240,7 @@ impl Ochami {
     log::info!("Create PCS power snapshot for nodes: {xname_vec:?}");
     let http = build_client(self.root_cert())?;
     let url =
-      format!("{}/power-control/v1/power-cap/snapshot", self.base_url());
+      format!("{}/pcs/v1/power-cap/snapshot", self.base_url());
     let response = http
       .post(&url)
       .bearer_auth(token)
@@ -251,7 +251,7 @@ impl Ochami {
     pcs_json_or_ochami_error(response).await
   }
 
-  /// PATCH /power-control/v1/power-cap — apply power-cap changes.
+  /// PATCH /pcs/v1/power-cap — apply power-cap changes.
   /// **Silent bug fix vs pre-migration**: hand-written `patch` used
   /// `.put()` and the wrong URL `/power-cap/snapshot`; both are
   /// corrected here. Callers who worked around the broken URL are
@@ -267,7 +267,7 @@ impl Ochami {
   ) -> Result<PowerCapTaskInfo, Error> {
     log::info!("Apply PCS power cap: {} components", power_cap.len());
     let http = build_client(self.root_cert())?;
-    let url = format!("{}/power-control/v1/power-cap", self.base_url());
+    let url = format!("{}/pcs/v1/power-cap", self.base_url());
     let response = http
       .patch(&url)
       .bearer_auth(token)
@@ -282,7 +282,7 @@ impl Ochami {
   // transitions (progenitor-generated client)
   // -----------------------------------------------------------------
 
-  /// GET /power-control/v1/transitions — list every transition
+  /// GET /pcs/v1/transitions — list every transition
   /// currently tracked by the server. List entries never carry
   /// per-task detail, so `tasks` is always empty; use
   /// [`Ochami::pcs_transition_get`] for that. Retries up to 3 times on
@@ -310,7 +310,7 @@ impl Ochami {
     .await
   }
 
-  /// GET /power-control/v1/transitions/{id} — full snapshot of one
+  /// GET /pcs/v1/transitions/{id} — full snapshot of one
   /// transition, including per-component tasks. `transition_id` must be
   /// a UUID (as returned by [`Ochami::pcs_transitions_post`]). Retries
   /// up to 3 times on 5xx.
@@ -334,7 +334,7 @@ impl Ochami {
     .await
   }
 
-  /// DELETE /power-control/v1/transitions/{id} — ask PCS to abort a
+  /// DELETE /pcs/v1/transitions/{id} — ask PCS to abort a
   /// running transition. Returns the `transitions_abort` body
   /// (`{"abortStatus": "..."}`) as raw JSON.
   ///
@@ -354,7 +354,7 @@ impl Ochami {
     serde_json::to_value(rv.into_inner()).map_err(Error::SerdeError)
   }
 
-  /// POST /power-control/v1/transitions — queue a new transition and
+  /// POST /pcs/v1/transitions — queue a new transition and
   /// return immediately with its id. `operation` is one of `"on"`,
   /// `"off"`, `"soft-off"`, `"soft-restart"`, `"hard-restart"`,
   /// `"init"`, `"force-off"` (case-insensitive). Each entry of

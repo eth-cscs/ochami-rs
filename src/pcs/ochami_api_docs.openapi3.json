@@ -28,7 +28,7 @@
   ],
   "servers": [
     {
-      "url": "https://api-gw-service-nmn.local/apis/power-control/v1",
+      "url": "https://api-gw-service-nmn.local/apis/pcs/v1",
       "description": "Production API service.  Access from outside the service mesh."
     },
     {
@@ -36,7 +36,7 @@
       "description": "Access from inside the service mesh."
     },
     {
-      "url": "https://loki-ncn-m001.us.cray.com/apis/power-control/v1",
+      "url": "https://loki-ncn-m001.us.cray.com/apis/pcs/v1",
       "description": "External API access."
     },
     {

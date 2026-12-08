@@ -80,11 +80,11 @@ tags:
     description: Endpoints that should not be parsed by the Cray CLI generator
 
 servers:
-  - url: https://api-gw-service-nmn.local/apis/power-control/v1
+  - url: https://api-gw-service-nmn.local/apis/pcs/v1
     description: Production API service.  Access from outside the service mesh.
   - url: 'http://cray-power-control/v1'
     description: Access from inside the service mesh.
-  - url: https://loki-ncn-m001.us.cray.com/apis/power-control/v1
+  - url: https://loki-ncn-m001.us.cray.com/apis/pcs/v1
     description: External API access.
   - url: http://localhost:26970
     description: Localhost access to power-control
