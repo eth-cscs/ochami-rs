@@ -8,6 +8,21 @@ policy); breaking changes may land between `beta.N` releases.
 
 ## [Unreleased]
 
+## [1.0.0-beta.21](https://github.com/eth-cscs/ochami-rs/compare/v1.0.0-beta.20...v1.0.0-beta.21) - 2026-12-08
+
+### Added
+
+- *(http)* enable reqwest connection_verbose on all clients
+- feat!(pcs): move transitions to the generated client and implement PCSTrait transitions
+
+### Fixed
+
+- power endpoints fix with haproxy path. Rename from /power-control/ to /pcs/
+
+### Other
+
+- Useless commit
+
 ### Breaking Changes
 
 - BSS client migrated to progenitor codegen. Removed
