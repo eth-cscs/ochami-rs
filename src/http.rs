@@ -17,14 +17,16 @@ pub fn build_client(root_cert: &[u8]) -> Result<reqwest::Client, Error> {
     .add_root_certificate(reqwest::Certificate::from_pem(root_cert)?)
     .use_rustls_tls()
     .connect_timeout(HTTP_CONNECT_TIMEOUT)
-    .timeout(HTTP_REQUEST_TIMEOUT);
+    .timeout(HTTP_REQUEST_TIMEOUT)
+    .connection_verbose(true);
   builder.build().map_err(Error::NetError)
 }
 
 /// Builds a `reqwest::Client` trusting `root_cert` (PEM), without forcing rustls or timeouts.
 pub fn build_client_no_tls(root_cert: &[u8]) -> Result<reqwest::Client, Error> {
   let builder = reqwest::Client::builder()
-    .add_root_certificate(reqwest::Certificate::from_pem(root_cert)?);
+    .add_root_certificate(reqwest::Certificate::from_pem(root_cert)?)
+    .connection_verbose(true);
   builder.build().map_err(Error::NetError)
 }
 

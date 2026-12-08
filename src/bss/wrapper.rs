@@ -57,6 +57,7 @@ pub(crate) fn gen_client(
     .connect_timeout(crate::http::HTTP_CONNECT_TIMEOUT)
     .timeout(crate::http::HTTP_REQUEST_TIMEOUT)
     .default_headers(headers)
+    .connection_verbose(true)
     .build()
     .map_err(Error::NetError)?;
 
